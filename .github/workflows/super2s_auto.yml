@@ -274,6 +274,74 @@ jobs:
               week.get('pot_processed')
           )
 
+          # -------------------------------------------------
+          # REFRESH THE CENTRAL GAMEWEEK FIXTURE CACHE
+          # -------------------------------------------------
+          # This is the only fixture source used by the players' wheel.
+          # Refresh on every scheduled run so the cache remains current week in,
+          # week out and does not depend on browser access to the FPL API.
+          def fixture_team_key(name):
+              cleaned = ''.join(ch.lower() for ch in str(name or '') if ch.isalnum())
+              aliases = {
+                  'brighton': 'brightonandhovealbion',
+                  'nottmforest': 'nottinghamforest',
+                  'nforest': 'nottinghamforest',
+                  'spurs': 'tottenhamhotspur',
+                  'tottenham': 'tottenhamhotspur',
+                  'manutd': 'manchesterunited',
+                  'manchesterunited': 'manchesterunited',
+                  'mancity': 'manchestercity',
+                  'manchestercity': 'manchestercity',
+                  'wolves': 'wolverhamptonwanderers',
+                  'newcastle': 'newcastleunited',
+                  'leeds': 'leedsunited'
+              }
+              return aliases.get(cleaned, cleaned)
+
+          try:
+              fixture_rounds = get_fpl_rounds()
+              selected = [
+                  (week.get('game1_home'), week.get('game1_away')),
+                  (week.get('game2_home'), week.get('game2_away'))
+              ]
+              matched_event = None
+              matched_fixtures = None
+              for event_id, event_games in fixture_rounds.items():
+                  keys = {(fixture_team_key(g['home']), fixture_team_key(g['away'])) for g in event_games}
+                  if all((fixture_team_key(home), fixture_team_key(away)) in keys for home, away in selected):
+                      matched_event = event_id
+                      matched_fixtures = event_games
+                      break
+              if matched_event is None or not matched_fixtures or len(matched_fixtures) < 2:
+                  raise RuntimeError('Could not match both selected games to one complete official FPL gameweek.')
+              fixture_payload = [{
+                  'id': str(i + 1),
+                  'home': game['home'],
+                  'away': game['away'],
+                  'kick': game['kick'].isoformat(),
+                  'event': int(matched_event),
+                  'timeVerified': True
+              } for i, game in enumerate(matched_fixtures)]
+              supabase(
+                  'POST',
+                  '/rest/v1/week_gameweek_fixtures?on_conflict=week_id',
+                  {
+                      'week_id': week['id'],
+                      'event_id': int(matched_event),
+                      'fixtures': fixture_payload,
+                      'source': 'fantasy.premierleague.com',
+                      'fetched_at': datetime.now(UK).isoformat()
+                  },
+                  'resolution=merge-duplicates,return=minimal'
+              )
+              print('Central gameweek fixture cache refreshed:',
+                    'week =', week.get('week_start'),
+                    '| FPL event =', matched_event,
+                    '| fixture count =', len(fixture_payload))
+          except Exception as fixture_error:
+              # Do not overwrite a previously valid cache with an empty list.
+              print('Fixture cache refresh failed; preserving previous cache:', fixture_error)
+
           # Never reopen a processed round.
 
           if week.get('pot_processed') is True:
@@ -300,33 +368,6 @@ jobs:
           # -------------------------------------------------
           # CHECK BOTH GAMES FOR COMPLETED SCORES
           # -------------------------------------------------
-
-          # Canonicalise known database/FPL abbreviations to ESPN's team names.
-          # Matching is exact after normalisation; no risky partial-name matches.
-          TEAM_NAME_ALIASES = {
-              'nottm forest': 'nottingham forest',
-              "nott'm forest": 'nottingham forest',
-              'notts forest': 'nottingham forest',
-              'brighton': 'brighton and hove albion',
-              'brighton hove albion': 'brighton and hove albion',
-              'spurs': 'tottenham hotspur',
-              'tottenham': 'tottenham hotspur',
-              'man utd': 'manchester united',
-              'man united': 'manchester united',
-              'man city': 'manchester city',
-              'newcastle': 'newcastle united',
-              'west ham': 'west ham united',
-              'wolves': 'wolverhampton wanderers'
-          }
-
-          def team_name_key(name):
-              cleaned = ''.join(
-                  character.lower()
-                  for character in str(name or '')
-                  if character.isalnum() or character.isspace()
-              )
-              cleaned = ' '.join(cleaned.split())
-              return TEAM_NAME_ALIASES.get(cleaned, cleaned)
 
           games = []
 
@@ -367,11 +408,7 @@ jobs:
                           for team in teams
                       ]
 
-                      home_key = team_name_key(home)
-                      away_key = team_name_key(away)
-                      event_team_keys = [team_name_key(name) for name in names]
-
-                      if home_key in event_team_keys and away_key in event_team_keys:
+                      if home in names and away in names:
                           status_obj = competition.get('status', {})
                           status = status_obj.get('type', {})
                           status_text = ' '.join(str(value) for value in [
@@ -391,11 +428,11 @@ jobs:
                           if status.get('completed'):
                               home_team = next(
                                   team for team in teams
-                                  if team_name_key(team.get('team', {}).get('displayName')) == home_key
+                                  if team.get('team', {}).get('displayName') == home
                               )
                               away_team = next(
                                   team for team in teams
-                                  if team_name_key(team.get('team', {}).get('displayName')) == away_key
+                                  if team.get('team', {}).get('displayName') == away
                               )
                               try:
                                   found = (
