@@ -301,6 +301,33 @@ jobs:
           # CHECK BOTH GAMES FOR COMPLETED SCORES
           # -------------------------------------------------
 
+          # Canonicalise known database/FPL abbreviations to ESPN's team names.
+          # Matching is exact after normalisation; no risky partial-name matches.
+          TEAM_NAME_ALIASES = {
+              'nottm forest': 'nottingham forest',
+              "nott'm forest": 'nottingham forest',
+              'notts forest': 'nottingham forest',
+              'brighton': 'brighton and hove albion',
+              'brighton hove albion': 'brighton and hove albion',
+              'spurs': 'tottenham hotspur',
+              'tottenham': 'tottenham hotspur',
+              'man utd': 'manchester united',
+              'man united': 'manchester united',
+              'man city': 'manchester city',
+              'newcastle': 'newcastle united',
+              'west ham': 'west ham united',
+              'wolves': 'wolverhampton wanderers'
+          }
+
+          def team_name_key(name):
+              cleaned = ''.join(
+                  character.lower()
+                  for character in str(name or '')
+                  if character.isalnum() or character.isspace()
+              )
+              cleaned = ' '.join(cleaned.split())
+              return TEAM_NAME_ALIASES.get(cleaned, cleaned)
+
           games = []
 
           for home, away, kickoff, number in [
@@ -340,7 +367,11 @@ jobs:
                           for team in teams
                       ]
 
-                      if home in names and away in names:
+                      home_key = team_name_key(home)
+                      away_key = team_name_key(away)
+                      event_team_keys = [team_name_key(name) for name in names]
+
+                      if home_key in event_team_keys and away_key in event_team_keys:
                           status_obj = competition.get('status', {})
                           status = status_obj.get('type', {})
                           status_text = ' '.join(str(value) for value in [
@@ -360,11 +391,11 @@ jobs:
                           if status.get('completed'):
                               home_team = next(
                                   team for team in teams
-                                  if team.get('team', {}).get('displayName') == home
+                                  if team_name_key(team.get('team', {}).get('displayName')) == home_key
                               )
                               away_team = next(
                                   team for team in teams
-                                  if team.get('team', {}).get('displayName') == away
+                                  if team_name_key(team.get('team', {}).get('displayName')) == away_key
                               )
                               try:
                                   found = (
