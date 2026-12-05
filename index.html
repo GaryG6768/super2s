@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="super2s-version" content="20261201-round11-team-match-v1">
+<meta name="super2s-version" content="20261205-server-fixture-cache-v1">
 <title>SUPER 2s</title>
 <link rel="manifest" href="./manifest-v2.webmanifest">
 <meta name="theme-color" content="#111827">
@@ -386,76 +386,25 @@ function spinWheel(which){
   },5500);
 }
 
-async function loadAllWeekendGames(weekStart,selectedGames){
-  // The FPL fixture feed supplies the authoritative event/gameweek ID.
-  // Find the event containing BOTH centrally selected SUPER 2s games, then
-  // return every fixture assigned to that same event. Never mix gameweeks.
-  const [bootstrapResponse,fixturesResponse]=await Promise.all([
-    fetch("https://fantasy.premierleague.com/api/bootstrap-static/",{cache:"no-store"}),
-    fetch("https://fantasy.premierleague.com/api/fixtures/",{cache:"no-store"})
-  ]);
-  if(!bootstrapResponse.ok||!fixturesResponse.ok)
-    throw new Error("Could not load the official Premier League gameweek fixtures.");
-  const [bootstrap,fixtures]=await Promise.all([bootstrapResponse.json(),fixturesResponse.json()]);
-  const teams=new Map((bootstrap.teams||[]).map(t=>[Number(t.id),t.name]));
+async function loadCachedGameweekFixtures(weekId,selectedGames){
+  // The scheduled server workflow stores official FPL fixtures centrally.
+  // Players' phones never call the FPL API directly.
+  const {data,error}=await sb.from("week_gameweek_fixtures")
+    .select("event_id,fixtures,fetched_at")
+    .eq("week_id",weekId)
+    .maybeSingle();
+  if(error)throw new Error("Could not load the saved gameweek fixtures: "+error.message);
+  if(!data||!Array.isArray(data.fixtures)||data.fixtures.length<2)
+    throw new Error("The server has not yet supplied this game's official fixture list. Please try again shortly.");
   const clean=name=>String(name||"").toLowerCase().replace(/&/g,"and")
     .replace(/\b(fc|afc)\b/g,"").replace(/[^a-z0-9]/g,"");
-  const aliases={
-    "brightonandhovealbion":"brightonandhovealbion",
-    "brighton":"brightonandhovealbion",
-    "manutd":"manchesterunited","manchesterunited":"manchesterunited",
-    "mancity":"manchestercity","manchestercity":"manchestercity",
-    "nottmforest":"nottinghamforest","nforest":"nottinghamforest",
-    "tottenham":"tottenhamhotspur","spurs":"tottenhamhotspur",
-    "wolves":"wolverhamptonwanderers","bournemouth":"bournemouth",
-    "newcastle":"newcastleunited","leeds":"leedsunited"
-  };
+  const aliases={"brighton":"brightonandhovealbion","nottmforest":"nottinghamforest","nforest":"nottinghamforest","spurs":"tottenhamhotspur","tottenham":"tottenhamhotspur","manutd":"manchesterunited","manchesterunited":"manchesterunited","mancity":"manchestercity","manchestercity":"manchestercity","wolves":"wolverhamptonwanderers","newcastle":"newcastleunited","leeds":"leedsunited"};
   const key=name=>aliases[clean(name)]||clean(name);
-  const resolved=(fixtures||[]).filter(f=>f.event&&f.kickoff_time&&teams.has(Number(f.team_h))&&teams.has(Number(f.team_a)));
-  const eventFor=(home,away)=>{
-    const h=key(home),a=key(away);
-    return resolved.find(f=>key(teams.get(Number(f.team_h)))===h&&key(teams.get(Number(f.team_a)))===a);
-  };
-  if(!Array.isArray(selectedGames)||selectedGames.length!==2)
-    throw new Error("The selected SUPER 2s games are unavailable.");
-  const first=eventFor(selectedGames[0].home,selectedGames[0].away);
-  const second=eventFor(selectedGames[1].home,selectedGames[1].away);
-  if(!first||!second||Number(first.event)!==Number(second.event))
-    throw new Error("The two selected games do not belong to the same Premier League gameweek. The wheel has been stopped safely.");
-  const eventId=Number(first.event);
-  const round=resolved.filter(f=>Number(f.event)===eventId).map(f=>({
-    id:String(f.id),
-    home:teams.get(Number(f.team_h)),
-    away:teams.get(Number(f.team_a)),
-    kick:new Date(f.kickoff_time).toISOString(),
-    timeVerified:true
-  })).sort((a,b)=>new Date(a.kick)-new Date(b.kick));
-  if(round.length<2||!round.every(g=>g.home&&g.away))
-    throw new Error("The official gameweek fixture list is incomplete. The wheel has been stopped safely.");
-  return round;
-}
-
-function getVerifiedCurrentGameweekFallback(weekStart,selectedGames){
-  // Verified Matchweek 14 fixture list (5–6 December 2026).
-  // Used only if the public FPL API cannot be reached by the player's browser.
-  if(String(weekStart)!=="2026-12-05"||!Array.isArray(selectedGames)||selectedGames.length!==2)return null;
-  const games=[
-    ["Chelsea","Liverpool","2026-12-05T12:30:00Z"],
-    ["Aston Villa","Crystal Palace","2026-12-05T15:00:00Z"],
-    ["AFC Bournemouth","Hull City","2026-12-05T15:00:00Z"],
-    ["Leeds United","Ipswich Town","2026-12-05T15:00:00Z"],
-    ["Manchester United","Coventry City","2026-12-05T15:00:00Z"],
-    ["Nottingham Forest","Brighton & Hove Albion","2026-12-05T17:30:00Z"],
-    ["Brentford","Manchester City","2026-12-05T20:00:00Z"],
-    ["Everton","Fulham","2026-12-06T14:00:00Z"],
-    ["Newcastle United","Sunderland","2026-12-06T14:00:00Z"],
-    ["Tottenham Hotspur","Arsenal","2026-12-06T16:30:00Z"]
-  ].map((g,i)=>({id:"gw14-"+(i+1),home:g[0],away:g[1],kick:g[2],timeVerified:true}));
-  const norm=name=>String(name||"").toLowerCase().replace(/&/g,"and").replace(/\b(fc|afc)\b/g,"").replace(/[^a-z0-9]/g,"");
-  const aliases={"nottmforest":"nottinghamforest","nforest":"nottinghamforest","brighton":"brightonandhovealbion","manutd":"manchesterunited","mancity":"manchestercity","spurs":"tottenhamhotspur","tottenham":"tottenhamhotspur","bournemouth":"bournemouth"};
-  const key=name=>aliases[norm(name)]||norm(name);
-  if(!selectedGames.every(s=>games.some(g=>key(g.home)===key(s.home)&&key(g.away)===key(s.away))))return null;
-  return games;
+  const matches=(a,b)=>key(a.home)===key(b.home)&&key(a.away)===key(b.away);
+  if(!selectedGames.every(s=>data.fixtures.some(g=>matches(g,s))))
+    throw new Error("The saved official fixtures do not match this round's selected games. The wheel has been safely disabled.");
+  return data.fixtures.map(g=>({...g,timeVerified:true}))
+    .sort((a,b)=>new Date(a.kick)-new Date(b.kick));
 }
 
 async function loadWeek(){
@@ -472,65 +421,22 @@ async function loadWeek(){
     {home:data.game1_home,away:data.game1_away,kick:data.game1_kickoff,n:1},
     {home:data.game2_home,away:data.game2_away,kick:data.game2_kickoff,n:2}
   ];
-  // Once a round is open, keep the exact same gameweek fixture list for that
-  // round. The round ID gives each competition its own stable cache key.
-  const wheelCacheKey="super2s-wheel-v7-"+String(data.id);
-  let cachedWheel=null;
+  // Load the official gameweek fixture list from Supabase. The server-side
+  // workflow refreshes this cache every five minutes for the exact FPL event.
   try{
-    const raw=localStorage.getItem(wheelCacheKey);
-    if(raw)cachedWheel=JSON.parse(raw);
-  }catch(e){}
-
-  const cacheIsValid=Array.isArray(cachedWheel) &&
-    cachedWheel.length>=2 &&
-    currentGames.every(g=>cachedWheel.some(x=>x.home===g.home&&x.away===g.away));
-
-  if(cacheIsValid){
-    wheelGames=cachedWheel;
-  }else{
-    let all=[];
-    try{
-      all=await loadAllWeekendGames(data.week_start,currentGames);
-    }catch(e){
-      console.warn("Official gameweek fixture feed unavailable or mismatched:",e);
-      all=getVerifiedCurrentGameweekFallback(data.week_start,currentGames);
-      if(!all){
-        wheelGames=[];
-        $("wheelCount").textContent="Gameweek fixtures unavailable";
-        $("games").innerHTML='<div class="msg">'+esc(e.message||"The official gameweek fixtures could not be verified. The wheel is safely disabled.")+'</div>';
-        $("spinStatus").textContent="FIXTURE CHECK FAILED — wheel disabled";
-        $("spinBtn1").disabled=true;$("spinBtn2").disabled=true;
-        await loadPot();await loadWinner();return;
-      }
-      console.warn("Using verified Matchweek 13 fallback fixture list.");
-    }
-
-    // Every wheel segment must come from the same official FPL event.
-    all.sort((a,b)=>new Date(a.kick)-new Date(b.kick) || a.home.localeCompare(b.home) || a.away.localeCompare(b.away));
-    const canonicalTeam=name=>{
-      const value=String(name||"").toLowerCase().replace(/&/g,"and").replace(/\b(fc|afc)\b/g,"").replace(/[^a-z0-9]/g,"");
-      const aliases={"brighton":"brightonandhovealbion","manutd":"manchesterunited","mancity":"manchestercity","nottmforest":"nottinghamforest","nforest":"nottinghamforest","tottenham":"tottenhamhotspur","spurs":"tottenhamhotspur","wolves":"wolverhamptonwanderers","bournemouth":"bournemouth"};
-      return aliases[value]||value;
-    };
-    if(all.length<2||!currentGames.every(g=>all.some(x=>canonicalTeam(x.home)===canonicalTeam(g.home)&&canonicalTeam(x.away)===canonicalTeam(g.away)))){
-      wheelGames=[];
-      $("wheelCount").textContent="Gameweek fixtures mismatch";
-      $("games").innerHTML='<div class="msg">The selected games could not be matched to one complete gameweek. The wheel is safely disabled.</div>';
-      $("spinStatus").textContent="FIXTURE MISMATCH — wheel disabled";
-      $("spinBtn1").disabled=true;$("spinBtn2").disabled=true;
-      await loadPot();await loadWinner();return;
-    }
-    wheelGames=all;
-
-    // Week-specific seeded shuffle: random-looking positions, identical on all devices.
+    wheelGames=await loadCachedGameweekFixtures(data.id,currentGames);
+    // Deterministic round-specific shuffle: every phone sees the same wheel order.
     let seed=String(data.id||data.week_start||"super2s").split("").reduce((h,ch)=>(Math.imul(h,31)+ch.charCodeAt(0))|0,7)>>>0;
     const seededRandom=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
-    for(let i=wheelGames.length-1;i>0;i--){
-      const j=Math.floor(seededRandom()*(i+1));
-      [wheelGames[i],wheelGames[j]]=[wheelGames[j],wheelGames[i]];
-    }
-    try{localStorage.setItem(wheelCacheKey,JSON.stringify(wheelGames));}catch(e){}
-
+    for(let i=wheelGames.length-1;i>0;i--){const j=Math.floor(seededRandom()*(i+1));[wheelGames[i],wheelGames[j]]=[wheelGames[j],wheelGames[i]];}
+  }catch(e){
+    console.error("SUPER 2s server fixture cache unavailable:",e);
+    wheelGames=[];
+    $("wheelCount").textContent="Fixtures temporarily unavailable";
+    $("games").innerHTML='<div class="msg">The official fixtures are being refreshed. Please try again shortly.</div>';
+    $("spinStatus").textContent="FIXTURES NOT READY — wheel safely disabled";
+    $("spinBtn1").disabled=true;$("spinBtn2").disabled=true;
+    await loadPot();await loadWinner();return;
   }
 
   // Do not reshuffle the cached wheel locally; all devices keep the same fixture order.
