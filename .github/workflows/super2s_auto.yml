@@ -371,19 +371,43 @@ jobs:
 
           games = []
 
-          for home, away, kickoff, number in [
-              (
-                  week['game1_home'],
-                  week['game1_away'],
-                  week['game1_kickoff'],
-                  1
-              ),
-              (
-                  week['game2_home'],
-                  week['game2_away'],
-                  week['game2_kickoff'],
-                  2
+          def team_match_key(name):
+              import re
+              value = re.sub(r'[^a-z0-9]', '', str(name or '').lower())
+              aliases = {
+                  'brighton': 'brightonandhovealbion',
+                  'brightonhovealbion': 'brightonandhovealbion',
+                  'nottmforest': 'nottinghamforest',
+                  'nforest': 'nottinghamforest',
+                  'nottsforest': 'nottinghamforest',
+                  'spurs': 'tottenhamhotspur',
+                  'tottenham': 'tottenhamhotspur',
+                  'manutd': 'manchesterunited',
+                  'manunited': 'manchesterunited',
+                  'mancity': 'manchestercity',
+                  'wolves': 'wolverhamptonwanderers',
+                  'newcastle': 'newcastleunited',
+                  'westham': 'westhamunited',
+                  'leeds': 'leedsunited'
+              }
+              return aliases.get(value, value)
+
+          def espn_team_matches(team, wanted):
+              info = team.get('team', {}) or {}
+              candidates = [
+                  info.get('displayName'), info.get('name'),
+                  info.get('shortDisplayName'), info.get('abbreviation'),
+                  info.get('location'), info.get('nickname')
+              ]
+              target = team_match_key(wanted)
+              return any(
+                  team_match_key(candidate) == target
+                  for candidate in candidates if candidate
               )
+
+          for home, away, kickoff, number in [
+              (week['game1_home'], week['game1_away'], week['game1_kickoff'], 1),
+              (week['game2_home'], week['game2_away'], week['game2_kickoff'], 2)
           ]:
               target = datetime.fromisoformat(
                   kickoff.replace('Z', '+00:00')
@@ -396,55 +420,59 @@ jobs:
                   data = get_json(
                       'https://site.api.espn.com/apis/site/v2/'
                       'sports/soccer/eng.1/scoreboard'
-                      '?dates='
-                      + target.strftime('%Y%m%d')
+                      '?dates=' + target.strftime('%Y%m%d')
                   )
 
                   for event in data.get('events', []):
                       competition = event.get('competitions', [{}])[0]
                       teams = competition.get('competitors', [])
-                      names = [
-                          team.get('team', {}).get('displayName')
-                          for team in teams
-                      ]
+                      home_team = next(
+                          (team for team in teams if espn_team_matches(team, home)),
+                          None
+                      )
+                      away_team = next(
+                          (team for team in teams if espn_team_matches(team, away)),
+                          None
+                      )
 
-                      if home in names and away in names:
-                          status_obj = competition.get('status', {})
-                          status = status_obj.get('type', {})
-                          status_text = ' '.join(str(value) for value in [
-                              status.get('name', ''),
-                              status.get('description', ''),
-                              status.get('detail', ''),
-                              status_obj.get('name', ''),
-                              status_obj.get('description', ''),
-                              event.get('status', {}).get('type', {}).get('name', ''),
-                              event.get('status', {}).get('type', {}).get('description', '')
-                          ]).lower()
+                      if home_team is None or away_team is None:
+                          continue
 
-                          is_void = any(word in status_text for word in [
-                              'postponed', 'abandoned', 'canceled', 'cancelled'
-                          ])
+                      status_obj = competition.get('status', {})
+                      status = status_obj.get('type', {})
+                      status_text = ' '.join(str(value) for value in [
+                          status.get('name', ''),
+                          status.get('description', ''),
+                          status.get('detail', ''),
+                          status_obj.get('name', ''),
+                          status_obj.get('description', ''),
+                          event.get('status', {}).get('type', {}).get('name', ''),
+                          event.get('status', {}).get('type', {}).get('description', '')
+                      ]).lower()
 
-                          if status.get('completed'):
-                              home_team = next(
-                                  team for team in teams
-                                  if team.get('team', {}).get('displayName') == home
+                      is_void = any(word in status_text for word in [
+                          'postponed', 'abandoned', 'canceled', 'cancelled'
+                      ])
+
+                      if status.get('completed'):
+                          try:
+                              found = (
+                                  int(home_team.get('score')),
+                                  int(away_team.get('score'))
                               )
-                              away_team = next(
-                                  team for team in teams
-                                  if team.get('team', {}).get('displayName') == away
-                              )
-                              try:
-                                  found = (
-                                      int(home_team.get('score')),
-                                      int(away_team.get('score'))
-                                  )
-                              except (TypeError, ValueError):
-                                  found = None
-                          if found is not None or is_void:
-                              break
+                          except (TypeError, ValueError):
+                              found = None
+
+                      if found is not None or is_void:
+                          break
 
               games.append((number, found, is_void))
+              if found is not None:
+                  print('Game %d completed; ESPN score matched.' % number)
+              elif is_void:
+                  print('Game %d marked void by ESPN status.' % number)
+              elif target <= NOW:
+                  print('Game %d has started/passed but no completed ESPN result matched.' % number)
               if is_void:
                   print('Game %d marked void by ESPN status.' % number)
 
